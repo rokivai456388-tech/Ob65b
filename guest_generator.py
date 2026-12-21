@@ -1270,6 +1270,23 @@ class AccountGenerator:
                 except Exception:
                     pass
 
+        # Top up: keep trying until the requested number of accounts exists
+        for rnd in range(1, 6):
+            missing = count - len(results)
+            if missing <= 0:
+                break
+            _emit(f"[RETRY {rnd}/5] {len(results)}/{count} ready, generating {missing} more...")
+            time.sleep(1.5)
+            with ThreadPoolExecutor(max_workers=min(missing, max_workers)) as pool:
+                futs = [pool.submit(_worker, len(results) + i + 1) for i in range(missing)]
+                for fut in as_completed(futs):
+                    try:
+                        acc = fut.result()
+                        if acc:
+                            results.append(acc)
+                    except Exception:
+                        pass
+
         _emit(f"Generated {len(results)}/{count} ABIR accounts successfully.")
         return results
 
