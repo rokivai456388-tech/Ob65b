@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 import warnings
 from datetime import datetime
@@ -686,6 +687,88 @@ def _refund_user_credits(owner_username: Optional[str], amount: int):
 
 
 # ==================== FOUR-ACCOUNT SQUAD CREATION ====================
+# ==================== SPARE ACCOUNT STOCK ====================
+# Garena rate-limits guest registration per IP (429), so creating 4 accounts takes minutes.
+# We keep a few ready accounts in stock and refill them in the background while idle.
+SPARE_FILE = os.path.join(CURRENT_DIR, "spare_accounts.json")
+SPARE_TARGET = int(os.environ.get("SPARE_ACCOUNTS_TARGET", "8"))
+SPARE_REGIONS = [r.strip().upper() for r in os.environ.get("SPARE_ACCOUNTS_REGIONS", "BD").split(",") if r.strip()]
+_spare_lock = threading.Lock()
+_spare_refilling = False
+
+
+def _spare_load() -> List[Dict[str, Any]]:
+    try:
+        with open(SPARE_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, list) else []
+    except Exception:
+        return []
+
+
+def _spare_save(items: List[Dict[str, Any]]) -> None:
+    tmp = SPARE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(items, f)
+    os.replace(tmp, SPARE_FILE)
+
+
+def _spare_take(region: str, n: int) -> List[Dict[str, Any]]:
+    region = canonical_region(region)
+    with _spare_lock:
+        items = _spare_load()
+        taken, keep = [], []
+        for a in items:
+            if len(taken) < n and canonical_region(a.get("region", "BD")) == region:
+                taken.append(a)
+            else:
+                keep.append(a)
+        if taken:
+            _spare_save(keep)
+    return taken
+
+
+def _spare_count(region: str) -> int:
+    region = canonical_region(region)
+    with _spare_lock:
+        return sum(1 for a in _spare_load() if canonical_region(a.get("region", "BD")) == region)
+
+
+def _spare_make_one(region: str) -> bool:
+    acc = AccountGenerator.create_one(region=region, prefix="ABIR", active_mode=True)
+    if not acc or not (acc.get("jwt_token") or acc.get("token")):
+        return False
+    with _spare_lock:
+        items = _spare_load()
+        items.append(acc)
+        _spare_save(items)
+    return True
+
+
+async def spare_refill_loop():
+    """Top up the stock one account at a time; pause while a squad is being created."""
+    global _spare_refilling
+    if _spare_refilling:
+        return
+    _spare_refilling = True
+    loop = asyncio.get_running_loop()
+    try:
+        for region in SPARE_REGIONS:
+            fails = 0
+            while _spare_count(region) < SPARE_TARGET and fails < 4:
+                while bot_state.creating:
+                    await asyncio.sleep(5)
+                ok = await loop.run_in_executor(None, _spare_make_one, region)
+                fails = 0 if ok else fails + 1
+                if ok:
+                    bot_state.log(f"[STOCK] {region} spare accounts {_spare_count(region)}/{SPARE_TARGET}", "info")
+                await asyncio.sleep(3)
+    except Exception as e:
+        bot_state.log(f"[STOCK] refill stopped: {e}", "warn")
+    finally:
+        _spare_refilling = False
+
+
 async def create_four_accounts(region: str, clan_id: str, count: int = 4, password_prefix: str = "ABIR", owner_username: Optional[str] = None):
     bot_state.creating = True
     bot_state.create_progress = []
@@ -722,16 +805,22 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         bot_state.create_meta["stage_text"] = f"Generating accounts · 0 of {count}"
         loop = asyncio.get_running_loop()
 
-        accounts = await loop.run_in_executor(
-            None,
-            lambda: AccountGenerator.generate_batch(
-                count=count,
-                region=region,
-                prefix=password_prefix or "ABIR",
-                active_mode=True,
-                callback=_prog,
-            ),
-        )
+        accounts = await loop.run_in_executor(None, _spare_take, region, count)
+        if accounts:
+            _prog(f"[STOCK] Using {len(accounts)} ready account(s) from stock")
+        need = count - len(accounts)
+        if need > 0:
+            fresh = await loop.run_in_executor(
+                None,
+                lambda: AccountGenerator.generate_batch(
+                    count=need,
+                    region=region,
+                    prefix=password_prefix or "ABIR",
+                    active_mode=True,
+                    callback=_prog,
+                ),
+            )
+            accounts = list(accounts) + list(fresh)
 
         if not accounts:
             _prog("[ERR] Account generation failed. Please try again.")
@@ -863,6 +952,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
     finally:
         bot_state.creating = False
         bot_state.create_meta["active"] = False
+        asyncio.create_task(spare_refill_loop())
 
 
 # ==================== WEB HANDLERS & ROUTING ====================
@@ -2430,6 +2520,7 @@ async def main():
     site = aiohttp.web.TCPSite(runner, WEB_HOST, WEB_PORT)
     await site.start()
 
+    asyncio.create_task(spare_refill_loop())
     print_success(f"OB56 ABIR GLORY BOT Online -> http://localhost:{WEB_PORT}")
     print_info(f"Unified Web Portal (All 4 Panels) : http://localhost:{WEB_PORT}/")
 
