@@ -4,7 +4,7 @@ Accounts live in like_data/accounts_<region>.json ([{"uid","password"}]).
 Tokens are generated through TOKEN_API_URL and cached in like_data/token_<region>.json.
 """
 import asyncio
-import binascii
+import base64
 import json
 import os
 import threading
@@ -25,6 +25,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("LIKE_DATA_DIR", os.path.join(BASE_DIR, "like_data"))
 TOKEN_API_URL = os.environ.get("TOKEN_API_URL", "http://168.220.88.145:5000/api/jwt")
 TOKEN_REFRESH_SECONDS = int(os.environ.get("AUTO_REFRESH_SECONDS", "21600"))
+POOL_SIZE = int(os.environ.get("LIKE_POOL_SIZE", "15"))
 TOKEN_BATCH_SIZE = int(os.environ.get("TOKEN_BATCH_SIZE", "225"))
 SUPPORTED_REGIONS = ("BD", "IND", "BR", "US", "SAC", "NA")
 
@@ -45,6 +46,10 @@ _regen_lock = threading.Lock()
 _last_regen: Dict[str, float] = {}
 _batch_index: Dict[str, int] = {}
 _uid_locks: Dict[str, asyncio.Lock] = {}
+_api_fail_until: Dict[str, float] = {}
+_pool_building: Dict[str, bool] = {}
+_pool_progress: Dict[str, str] = {}
+_pool_lock = threading.Lock()
 
 
 class LikeError(Exception):
@@ -119,7 +124,7 @@ def _read_tokens(region: str) -> List[Dict[str, str]]:
 def regenerate_tokens(region: str) -> List[Dict[str, str]]:
     """Blocking: fetch a fresh token for every account (parallel)."""
     accounts = load_accounts(region)
-    if not accounts:
+    if not accounts or time.time() < _api_fail_until.get(region, 0):
         return []
     with _regen_lock:
         with ThreadPoolExecutor(max_workers=min(8, len(accounts))) as pool:
@@ -132,6 +137,9 @@ def regenerate_tokens(region: str) -> List[Dict[str, str]]:
                 json.dump([{"token": t} for t in toks], f)
             os.replace(tmp, path)
             _last_regen[region] = time.time()
+        else:
+            # every account rejected: don't hammer the token service on every request
+            _api_fail_until[region] = time.time() + 600
         return [{"token": t} for t in toks]
 
 
@@ -145,6 +153,77 @@ def get_tokens(region: str, force: bool = False) -> List[Dict[str, str]]:
         if fresh:
             return fresh
     return tokens
+
+
+def _jwt_exp(token: str) -> float:
+    try:
+        part = token.split(".")[1]
+        part += "=" * (-len(part) % 4)
+        return float(json.loads(base64.urlsafe_b64decode(part)).get("exp") or 0)
+    except Exception:
+        return 0.0
+
+
+def _pool_path(region: str) -> str:
+    return os.path.join(DATA_DIR, f"pool_{region.lower()}.json")
+
+
+def _pool_tokens(region: str) -> List[Dict[str, str]]:
+    """Tokens of self-generated guest accounts that are still valid for at least 10 minutes."""
+    try:
+        with open(_pool_path(region), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    now = time.time() + 600
+    return [{"token": a["token"]} for a in data if isinstance(a, dict) and a.get("token") and _jwt_exp(a["token"]) > now]
+
+
+def _build_pool(region: str) -> None:
+    """Blocking, runs in a background thread: create guest accounts with the built-in generator."""
+    from guest_generator import AccountGenerator
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        _pool_progress[region] = f"0/{POOL_SIZE}"
+        made: List[Dict[str, str]] = []
+        lock = threading.Lock()
+
+        def one(_):
+            try:
+                acc = AccountGenerator.create_one(
+                    region=region, prefix="LK", active_mode=True,
+                    output_filename=os.path.join(DATA_DIR, f"generated_{region.lower()}.json"),
+                )
+            except Exception:
+                acc = None
+            tok = (acc or {}).get("jwt_token") or (acc or {}).get("token")
+            if tok:
+                with lock:
+                    made.append({"uid": str(acc.get("uid")), "token": tok})
+                    _pool_progress[region] = f"{len(made)}/{POOL_SIZE}"
+                    tmp = _pool_path(region) + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(made, f)
+                    os.replace(tmp, _pool_path(region))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(one, range(POOL_SIZE)))
+    finally:
+        _pool_building[region] = False
+
+
+def _ensure_pool(region: str) -> List[Dict[str, str]]:
+    toks = _pool_tokens(region)
+    if len(toks) < max(3, POOL_SIZE // 3):
+        with _pool_lock:
+            if not _pool_building.get(region):
+                _pool_building[region] = True
+                threading.Thread(target=_build_pool, args=(region,), daemon=True).start()
+    return toks
+
+
+def pool_status(region: str) -> str:
+    return _pool_progress.get(region, "0/%d" % POOL_SIZE)
 
 
 def _next_batch(region: str, tokens: List[Dict[str, str]]) -> List[Dict[str, str]]:
@@ -191,9 +270,11 @@ async def send_likes(uid: str, region: str) -> Dict[str, Any]:
         loop = asyncio.get_running_loop()
         tokens = await loop.run_in_executor(None, get_tokens, region)
         if not tokens:
-            if not load_accounts(region):
-                raise LikeError(f"No like accounts configured for {region}")
-            raise LikeError("Could not generate tokens, token service failed")
+            tokens = await loop.run_in_executor(None, _ensure_pool, region)
+        if not tokens:
+            if _pool_building.get(region):
+                raise LikeError(f"Like accounts are being prepared ({pool_status(region)}), try again in a few minutes")
+            raise LikeError("No working like accounts, check the account passwords or try again later")
         like_url, profile_url = _urls(region)
 
         like_msg = like_pb2.like()
@@ -213,7 +294,7 @@ async def send_likes(uid: str, region: str) -> Dict[str, Any]:
                     break
             if probe is None:
                 # tokens may have expired: refresh once and retry
-                tokens = await loop.run_in_executor(None, lambda: get_tokens(region, force=True))
+                tokens = await loop.run_in_executor(None, lambda: get_tokens(region, force=True)) or _pool_tokens(region)
                 for t in tokens[:3]:
                     probe = await _profile(session, profile_url, prof_payload, t["token"])
                     if probe is not None:
