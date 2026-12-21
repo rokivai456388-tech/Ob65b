@@ -185,6 +185,7 @@ def _build_pool(region: str) -> None:
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         _pool_progress[region] = f"0/{POOL_SIZE}"
+        print(f"[LIKE] building {POOL_SIZE} like accounts for {region}", flush=True)
         made: List[Dict[str, str]] = []
         lock = threading.Lock()
 
@@ -201,6 +202,7 @@ def _build_pool(region: str) -> None:
                 with lock:
                     made.append({"uid": str(acc.get("uid")), "token": tok})
                     _pool_progress[region] = f"{len(made)}/{POOL_SIZE}"
+                    print(f"[LIKE] pool {region}: {len(made)}/{POOL_SIZE} accounts ready", flush=True)
                     tmp = _pool_path(region) + ".tmp"
                     with open(tmp, "w", encoding="utf-8") as f:
                         json.dump(made, f)
@@ -271,6 +273,8 @@ async def send_likes(uid: str, region: str) -> Dict[str, Any]:
         tokens = await loop.run_in_executor(None, get_tokens, region)
         if not tokens:
             tokens = await loop.run_in_executor(None, _ensure_pool, region)
+            if _pool_building.get(region) and len(tokens) < 5:
+                raise LikeError(f"Like accounts are being prepared ({len(tokens)}/{POOL_SIZE}), try again in a few minutes")
         if not tokens:
             if _pool_building.get(region):
                 raise LikeError(f"Like accounts are being prepared ({pool_status(region)}), try again in a few minutes")

@@ -3,3 +3,4 @@ __pycache__/
 users.json
 like_data/pool_*.json
 like_data/generated_*.json
+spare_accounts.json
