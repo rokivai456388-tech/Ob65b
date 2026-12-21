@@ -92,6 +92,7 @@ OWNER_PASSWORD = os.environ.get("OWNER_PASSWORD", "devloperabir26")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Admin26")
 
 NEW_MATCH_DELAY = 6.0
+UNLIMITED_CREDITS = 999999999
 
 AES_KEY = b"4>!?DMF*4U+:T$.4"
 AES_IV = b"tru1*eN!tIC.b}j~"
@@ -1222,7 +1223,7 @@ async def api_me(request):
         "is_admin": s.get("is_admin", False),
         "is_owner": s.get("is_owner", False),
         "role": s.get("role", "admin" if s.get("is_admin") else "user"),
-        "credits": user_rec.get("credits", 0),
+        "credits": UNLIMITED_CREDITS,
         "guilds": user_rec.get("guilds", []),
     })
 
@@ -1269,9 +1270,8 @@ async def api_start_guild(request):
 
     users = load_users()
     u = users.get(s["username"])
-    if not u or u.get("credits", 0) < count:
-        return aiohttp.web.json_response({"ok": False, "error": f"Insufficient credits (Need {count}, Have {u.get('credits', 0) if u else 0})"})
-    u["credits"] -= count
+    if not u:
+        return aiohttp.web.json_response({"ok": False, "error": "User not found"})
     u.setdefault("guilds", []).append({
         "guild_id": guild_id,
         "clan_id": guild_id,
@@ -1281,7 +1281,7 @@ async def api_start_guild(request):
     })
     save_users(users)
     asyncio.create_task(create_four_accounts(region, guild_id, count, "ABIR", owner_username=s["username"]))
-    return aiohttp.web.json_response({"ok": True, "credits_left": u["credits"]})
+    return aiohttp.web.json_response({"ok": True, "credits_left": UNLIMITED_CREDITS})
 
 
 async def api_teams(request):
