@@ -452,6 +452,14 @@ button.adm-sm.gold{background:rgba(34,211,238,.12);color:var(--cyan)}button.adm-
                 <div id="groups-list"><div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No active guilds yet</div><div class="t2">Launch a new guild to get started</div></div></div>
             </div>
         </div>
+        <div class="tab-page" id="page-like">
+            <div class="card"><div class="card-head"><div class="card-ic"><i class="fa-solid fa-heart"></i></div><div class="card-title">Like Bot</div></div>
+                <div class="field"><label>Player UID</label><input id="like-uid" type="text" inputmode="numeric" placeholder="e.g. 9379224702"></div>
+                <div class="field"><label>Region</label><select id="like-region"><option value="BD">BD - Bangladesh</option><option value="IND">IND - India</option><option value="ID">ID - Indonesia</option><option value="ME">ME - Middle East</option><option value="PK">PK - Pakistan</option><option value="VN">VN - Vietnam</option><option value="TH">TH - Thailand</option><option value="BR">BR - Brazil</option><option value="NA">NA - North America</option></select></div>
+                <button type="button" class="launch-btn" id="like-btn" onclick="sendLikes()"><i class="fa-solid fa-heart"></i> Send Likes</button>
+                <div id="like-result" style="margin-top:14px"></div>
+            </div>
+        </div>
         <div class="tab-page" id="page-coupons">
             <div class="card"><div class="card-head"><div class="card-ic"><i class="fa-solid fa-ticket"></i></div><div class="card-title">Redeem Coupon</div></div>
                 <div class="field"><label>Coupon Code</label><input id="coupon-input" type="text" placeholder="ABIR-XXXXXXXX" style="text-transform:uppercase"></div>
@@ -477,6 +485,7 @@ button.adm-sm.gold{background:rgba(34,211,238,.12);color:var(--cyan)}button.adm-
     </div>
     <nav class="nav">
         <button type="button" class="nav-btn active" data-tab="home" onclick="switchTab('home',this)"><i class="fa-solid fa-house"></i>Home</button>
+        <button type="button" class="nav-btn" data-tab="like" onclick="switchTab('like',this)"><i class="fa-solid fa-heart"></i>Like Bot</button>
         <button type="button" class="nav-btn" data-tab="coupons" onclick="switchTab('coupons',this)"><i class="fa-solid fa-ticket"></i>Coupons</button>
         <button type="button" class="nav-btn" data-tab="history" onclick="switchTab('history',this)"><i class="fa-solid fa-clock-rotate-left"></i>History</button>
         <button type="button" class="nav-btn" data-tab="account" onclick="switchTab('account',this)"><i class="fa-solid fa-user-gear"></i>Account</button>
@@ -669,6 +678,19 @@ async function submitAuthForm(e){
 let lastBotFetch = 0, currentBots = [], currentClans = [], currentSquadExport = null, dismissedNotices = new Set(), _loadingBots = false, _squadFilter = "all", _lastStatsData = null, _lastLogs = [];
 const clanNameCache = new Map(), clanNameRetryAt = new Map();
 
+async function sendLikes(){
+    const uid = $("like-uid").value.trim(), region = $("like-region").value, btn = $("like-btn"), out = $("like-result");
+    if(!/^\d{5,15}$/.test(uid)){ toast("Enter a valid player UID", "error"); return; }
+    btn.disabled = true; const old = btn.innerHTML; btn.innerHTML = '<i class="fa-solid fa-spinner"></i> Sending...'; out.innerHTML = "";
+    try{
+        const d = await (await fetch("/api/user/like", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({uid, region})})).json();
+        if(d.ok){
+            out.innerHTML = `<div class="tx-row"><div class="tx-ic in"><i class="fa-solid fa-heart"></i></div><div class="tx-info"><div class="tx-title">${esc(d.nickname||"")}</div><div class="tx-time">UID ${esc(String(d.uid))} · ${esc(String(d.likes_before))} → ${esc(String(d.likes_after))}</div></div><div class="tx-amt">+${esc(String(d.likes_given))}</div></div>`;
+            toast("Sent " + d.likes_given + " likes", "success");
+        } else { out.innerHTML = `<div class="tx-time" style="color:var(--red)">${esc(d.error||"Failed")}</div>`; toast(d.error||"Failed", "error"); }
+    }catch(e){ toast("Network error", "error"); }
+    btn.disabled = false; btn.innerHTML = old;
+}
 function switchTab(name, btn){
     document.querySelectorAll("#view-dashboard .nav-btn").forEach(b=>b.classList.remove("active"));
     if(btn) btn.classList.add("active");

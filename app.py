@@ -1625,6 +1625,46 @@ async def api_squad_info(request):
     return aiohttp.web.json_response({"ok": True, "clan_id": clan_id, "group_id": group_id, "bots": bots})
 
 
+LIKE_API_URL = os.environ.get("LIKE_API_URL", "http://127.0.0.1:5000/like?uid={uid}&key=MASTER&server_name={region}")
+
+
+async def api_like(request):
+    s = _current_user(request)
+    if not s:
+        return aiohttp.web.json_response({"ok": False, "error": "Not logged in"})
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    uid = str(body.get("uid", "")).strip()
+    region = str(body.get("region", "BD")).strip().upper()
+    if not uid.isdigit() or not (5 <= len(uid) <= 15):
+        return aiohttp.web.json_response({"ok": False, "error": "Enter a valid player UID"})
+    if not re.fullmatch(r"[A-Z]{2,4}", region):
+        return aiohttp.web.json_response({"ok": False, "error": "Invalid region"})
+    url = LIKE_API_URL.replace("{uid}", uid).replace("{region}", region)
+    try:
+        timeout = aiohttp.ClientTimeout(total=60)
+        async with aiohttp.ClientSession(timeout=timeout) as sess:
+            async with sess.get(url) as r:
+                data = await r.json(content_type=None)
+    except Exception as e:
+        return aiohttp.web.json_response({"ok": False, "error": f"Like API unreachable: {type(e).__name__}"})
+    if not isinstance(data, dict):
+        return aiohttp.web.json_response({"ok": False, "error": "Unexpected like API response"})
+    given = int(data.get("LikesGivenByAPI") or 0)
+    ok = int(data.get("status") or 0) == 1 and given > 0
+    return aiohttp.web.json_response({
+        "ok": ok,
+        "error": None if ok else ("Max likes already sent today for this UID" if int(data.get("status") or 0) == 1 else "Like API reported a failure"),
+        "nickname": data.get("PlayerNickname"),
+        "uid": data.get("UID") or uid,
+        "likes_given": given,
+        "likes_before": data.get("LikesbeforeCommand"),
+        "likes_after": data.get("LikesafterCommand"),
+    })
+
+
 async def api_history(request):
     s = _current_user(request)
     if not s:
@@ -2341,6 +2381,7 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_post("/api/user/change_password", api_change_password)
     app.router.add_get("/api/user/squad_info", api_squad_info)
     app.router.add_get("/api/user/history", api_history)
+    app.router.add_post("/api/user/like", api_like)
     app.router.add_get("/api/notices", api_notices)
 
     app.router.add_post("/api/admin/login", api_admin_login)
