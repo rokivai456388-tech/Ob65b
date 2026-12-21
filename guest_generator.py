@@ -1270,6 +1270,24 @@ class AccountGenerator:
                 except Exception:
                     pass
 
+        # Refill: keep generating until the full squad is built (up to 6 extra rounds)
+        refill_round = 0
+        while len(results) < count and refill_round < 6:
+            refill_round += 1
+            missing = count - len(results)
+            _emit(f"[WARN] Only {len(results)}/{count} accounts, refilling {missing} (round {refill_round}/6)...")
+            with ThreadPoolExecutor(max_workers=min(missing, max_workers)) as pool:
+                futures = [pool.submit(_worker, len(results) + i + 1) for i in range(missing)]
+                for fut in as_completed(futures):
+                    try:
+                        acc = fut.result()
+                        if acc:
+                            results.append(acc)
+                    except Exception:
+                        pass
+            if len(results) < count:
+                time.sleep(2.0)
+
         _emit(f"Generated {len(results)}/{count} ABIR accounts successfully.")
         return results
 
