@@ -821,6 +821,23 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 ),
             )
             accounts = list(accounts) + list(fresh)
+        # Never launch a short squad: keep topping up until all requested bots exist
+        for _rnd in range(1, 5):
+            short = count - len(accounts)
+            if short <= 0:
+                break
+            _prog(f"[TOPUP {_rnd}/4] {len(accounts)}/{count} ready, creating {short} more...")
+            more = await loop.run_in_executor(None, _spare_take, region, short)
+            short -= len(more)
+            if short > 0:
+                more = list(more) + list(await loop.run_in_executor(
+                    None,
+                    lambda n=short: AccountGenerator.generate_batch(
+                        count=n, region=region, prefix=password_prefix or "ABIR",
+                        active_mode=True, callback=_prog,
+                    ),
+                ))
+            accounts = list(accounts) + [m for m in more if m]
 
         if not accounts:
             _prog("[ERR] Account generation failed. Please try again.")
