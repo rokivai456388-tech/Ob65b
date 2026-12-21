@@ -1,3 +1,5 @@
 like_data/token_*.json
 __pycache__/
 users.json
+like_data/pool_*.json
+like_data/generated_*.json
