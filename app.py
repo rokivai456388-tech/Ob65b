@@ -339,6 +339,7 @@ class BotState:
 bot_state = BotState()
 
 import br_engine
+import like_engine
 br_engine.set_bot_state(bot_state)
 
 
@@ -1625,7 +1626,7 @@ async def api_squad_info(request):
     return aiohttp.web.json_response({"ok": True, "clan_id": clan_id, "group_id": group_id, "bots": bots})
 
 
-LIKE_API_URL = os.environ.get("LIKE_API_URL", "http://127.0.0.1:5000/like?uid={uid}&key=MASTER&server_name={region}")
+LIKE_API_URL = os.environ.get("LIKE_API_URL", "").strip()  # optional external like API; empty = built-in like_engine
 
 
 async def api_like(request):
@@ -1642,27 +1643,36 @@ async def api_like(request):
         return aiohttp.web.json_response({"ok": False, "error": "Enter a valid player UID"})
     if not re.fullmatch(r"[A-Z]{2,4}", region):
         return aiohttp.web.json_response({"ok": False, "error": "Invalid region"})
-    url = LIKE_API_URL.replace("{uid}", uid).replace("{region}", region)
-    try:
-        timeout = aiohttp.ClientTimeout(total=60)
-        async with aiohttp.ClientSession(timeout=timeout) as sess:
-            async with sess.get(url) as r:
-                data = await r.json(content_type=None)
-    except Exception as e:
-        return aiohttp.web.json_response({"ok": False, "error": f"Like API unreachable: {type(e).__name__}"})
-    if not isinstance(data, dict):
-        return aiohttp.web.json_response({"ok": False, "error": "Unexpected like API response"})
-    given = int(data.get("LikesGivenByAPI") or 0)
-    ok = int(data.get("status") or 0) == 1 and given > 0
-    return aiohttp.web.json_response({
+
+    if LIKE_API_URL:
+        url = LIKE_API_URL.replace("{uid}", uid).replace("{region}", region)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as sess:
+                async with sess.get(url) as r:
+                    data = await r.json(content_type=None)
+        except Exception as e:
+            return aiohttp.web.json_response({"ok": False, "error": f"Like API unreachable: {type(e).__name__}"})
+        if not isinstance(data, dict):
+            return aiohttp.web.json_response({"ok": False, "error": "Unexpected like API response"})
+        res = {
+            "nickname": data.get("PlayerNickname"), "uid": data.get("UID") or uid,
+            "likes_given": int(data.get("LikesGivenByAPI") or 0),
+            "likes_before": data.get("LikesbeforeCommand"), "likes_after": data.get("LikesafterCommand"),
+        }
+    else:
+        try:
+            res = await like_engine.send_likes(uid, region)
+        except like_engine.LikeError as e:
+            return aiohttp.web.json_response({"ok": False, "error": str(e)})
+        except Exception as e:
+            return aiohttp.web.json_response({"ok": False, "error": f"Like failed: {type(e).__name__}"})
+
+    ok = res["likes_given"] > 0
+    res.update({
         "ok": ok,
-        "error": None if ok else ("Max likes already sent today for this UID" if int(data.get("status") or 0) == 1 else "Like API reported a failure"),
-        "nickname": data.get("PlayerNickname"),
-        "uid": data.get("UID") or uid,
-        "likes_given": given,
-        "likes_before": data.get("LikesbeforeCommand"),
-        "likes_after": data.get("LikesafterCommand"),
+        "error": None if ok else "No likes added: this UID probably already got its daily likes",
     })
+    return aiohttp.web.json_response(res)
 
 
 async def api_history(request):
