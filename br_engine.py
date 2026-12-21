@@ -196,8 +196,8 @@ TEAMS_DIR = os.path.join(CURRENT_DIR, 'teams')
 TOKEN_CACHE_TTL = 21600
 START_MATCH_INTERVAL = 0.015
 NEW_MATCH_DELAY = 1.0
-MAX_CONCURRENT_MATCHES = 0
-FAST_MATCH_LEAVE_SECONDS = 25.0
+MAX_CONCURRENT_MATCHES = 200
+FAST_MATCH_LEAVE_SECONDS = 0.0
 ENABLE_UDP_SHARDING = False if (_IS_TERMUX or _IS_LOW_MEM) else True
 UDP_SHARD_WORKERS = 2 if _IS_CLOUD else min(6, max(2, os.cpu_count() or 4))
 MAX_MATCH_DURATION = 2400
@@ -5563,7 +5563,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 _mf_wait = ts.get('match_found_event') if _use_squad else None
                                 if _mf_wait is not None and not _mf_wait.is_set():
                                     try:
-                                        await asyncio.wait_for(_mf_wait.wait(), timeout=1.2)
+                                        await asyncio.wait_for(_mf_wait.wait(), timeout=10.0)
                                     except asyncio.TimeoutError:
                                         pass
                                 async with ts['lock']:
